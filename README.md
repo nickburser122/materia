@@ -1,20 +1,28 @@
 # Materia
 
-Based on https://github.com/nickburser122/meteria at `da81a4bfd1421096eea019576b2a189b3ef15757`. Open `index.html` directly or serve the project root over HTTPS. No build, account or external asset requests. This copy is not deployed and has no public URL.
+A calm stock ledger. Add items with a price, stock and what was dispensed; see what is left and what it is worth. Based on https://github.com/nickburser122/materia.
 
-## Working with ledgers
+Open `index.html` or serve the project root. No build, account or external requests. Not deployed; no public URL yet.
 
-- Ledgers opens a list of local datasets. Create an empty one, optionally reusing the current column labels, optional IDs and print settings. Edit its title in the header. A restored JSON backup always opens as a separate ledger, without replacing existing records. Backups include the full current ledger regardless of filters.
-- Each ledger retains the drug schema: optional ID No. and ID Vol., Name, Class, Budget class, Price, Stock and Expended. Columns changes labels and optional ID visibility. The fields retain their meaning in grouping, totals and summaries.
-- Enter a name, select the number of prices with × or ↑/↓ and press Enter. Known names inherit classification. Editing a classification fills blank siblings. Name, class and budget fields offer suggestions. Arabic-Indic digits and Arabic numeric separators are supported.
-- Same-name rows have group badges. The status bar jumps between identical rows or missing required fields. Click a heading to sort. Ctrl/Cmd+F focuses Filter; Enter opens the first match and Escape clears the filter. Totals, print and export follow the filter.
-- Enter/Shift+Enter or ↑/↓ move along a column. Ctrl/Cmd+D duplicates a row with blank numbers. Use the footer arrows or Ctrl/Cmd+Z and Ctrl/Cmd+Shift+Z for session undo/redo. History is bounded and resets on switching ledgers or reloading.
-- Import a workbook by dropping it or using Import. Review the suggested sheet, header row and English/Arabic column mappings, choose whether to carry names and skip duplicates, and preview before adding or replacing. Import also offers a workbook template. Supported files include XLSX, XLS, XLSM, ODS and CSV.
-- Print & export includes pagination, running or page-end sums, preview and XLSX output with Ledger and Summary sheets. Summary includes totals and breakdowns by class, budget class and name.
-- System, light and dark have separate buttons. System follows OS changes. The ring favicon is a fixed-color SVG, not a canvas image.
+## How it works
 
-## Files and storage
+- **Value**: `Left = Stock − Dispensed`, `Value = Price × Left`. Both update as you type, per row and in total. Totals follow the filter.
+- **Stock meaning**: if your stock number is already what remains, choose Columns → "The stock number is: What is left". Dispensed is then not subtracted again.
+- **Add**: type a name, Enter, price, Enter, stock, Enter, dispensed, Enter. Ctrl/Cmd+Enter adds straight away. Use × for one item held at several prices.
+- **Dispense or receive**: the arrow button on each row. It shows what will be left before you confirm, and can be undone.
+- **Quick sums**: type `+20` in a number to add to it, or `860+20`.
+- **Import**: choose or drop XLSX, XLS, XLSM, ODS or CSV, or paste rows from a spreadsheet anywhere on the page. Columns are matched automatically (English and Arabic). Sheet, header row, column mapping, duplicate and blank-name options are under "Columns and options".
+- **Columns**: rename any column; ID No., ID Vol., Class and Budget class are optional. Class columns are off for new ledgers and stay on for ledgers saved by earlier versions.
+- **Also**: multiple ledgers, JSON backup and restore, sorting, filter, duplicate and incomplete-row checks, over-dispensed warning, undo/redo, print with running or page totals, XLSX export with a Summary sheet, light/dark/system themes, offline use, Arabic digits.
 
-`css/style.css`, `js/app.js`, `favicon.svg`, local Fraunces and Geist fonts and SheetJS 0.18.5 in `js/vendor/xlsx.full.min.js` are bundled. `sw.js` caches the application on supported secure origins for offline use.
+## Files
 
-Data stays in this browser profile and origin. The original `materia.v1` localStorage entry stays in place. Additional ledgers use `materia.v1.<id>` with title, rows, labels, optional column flags and print settings. `materia.active` stores the last selected key and `materia.theme` stores appearance. No cross-device sync or concurrent editing protection. Back up before changing browsers or origins. Storage limits depend on the browser.
+`css/style.css`, `js/app.js`, `favicon.svg`, `fonts/`, `js/vendor/xlsx.full.min.js` (SheetJS 0.18.5), `sw.js` (offline cache).
+
+## Storage
+
+Data stays in this browser. Keys are unchanged from the original: `materia.v1`, `materia.v1.<id>`, `materia.active`, `materia.theme`. Ledgers gain an optional `held` flag (stock is already what is left). There is no sync between devices; back up from Ledgers before changing browser or address.
+
+## Possible next steps
+
+Currency symbol, low-stock alerts, dated dispensing history.

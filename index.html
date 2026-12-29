@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#fbfaf6">
-<title>Materia — drug ledger</title>
+<meta name="description" content="Add items with a price, stock and what was dispensed. See what is left and what it is worth.">
+<title>Materia — stock ledger</title>
 <link rel="icon" type="image/svg+xml" sizes="any" href="favicon.svg">
 <script>(function(){try{var p=localStorage.getItem('materia.theme')||'system';document.documentElement.dataset.theme=p==='dark'||(p!=='light'&&matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light'}catch(e){}})()</script>
 <link rel="stylesheet" href="css/style.css">
@@ -12,7 +13,7 @@
 <body>
 <div class="app">
   <header class="top">
-    <div class="brand"><span class="mark" aria-hidden="true"></span><em>Materia</em></div>
+    <div class="brand"><img class="mark" src="favicon.svg" alt="" width="26" height="26"><em>Materia</em></div>
     <button class="btn ghost" id="ledgers" aria-haspopup="dialog"><svg viewBox="0 0 16 16"><path d="M2 2.5h12v9H2zM4.5 5h7M4.5 7.5h4M3 14h10"/></svg>Ledgers</button>
     <input id="title" class="title" dir="auto" autocomplete="off" spellcheck="false" placeholder="Untitled ledger" aria-label="Ledger title">
     <div class="find">
@@ -26,9 +27,15 @@
     <div class="themes" id="themeBtn" role="group" aria-label="Theme"></div>
   </header>
 
-  <section class="add" aria-label="Add records">
-    <input id="qName" dir="auto" placeholder="Type a drug name…" autocomplete="off" spellcheck="false" aria-label="Drug name">
-    <div class="step" id="qCopies" data-min="1" data-max="50" data-tip="One row per price">
+  <section class="add" id="add" aria-label="Add an item">
+    <input id="qName" dir="auto" placeholder="Add an item…" autocomplete="off" spellcheck="false" enterkeyhint="next" aria-label="Item name">
+    <div class="nums" id="qNums">
+      <label><span data-for="price">Price</span><input id="qPrice" inputmode="decimal" placeholder="0" autocomplete="off" enterkeyhint="next"></label>
+      <label><span data-for="stock">Stock</span><input id="qStock" inputmode="decimal" placeholder="0" autocomplete="off" enterkeyhint="next"></label>
+      <label><span data-for="exp">Dispensed</span><input id="qExp" inputmode="decimal" placeholder="0" autocomplete="off" enterkeyhint="done"></label>
+      <div class="worth"><span data-for="val">Value</span><output id="qVal">0.00</output></div>
+    </div>
+    <div class="step" id="qCopies" data-min="1" data-max="50" data-tip="Same item at several prices">
       <button data-d="-1" tabindex="-1" aria-label="Fewer rows">−</button>
       <span class="x">×</span>
       <input value="1" inputmode="numeric" autocomplete="off" aria-label="Number of rows">
@@ -38,13 +45,21 @@
     <p class="hint" id="qHint"></p>
   </section>
 
+  <section class="sum" id="sum" aria-label="Value" hidden>
+    <div class="big"><span id="vLabel">Value left</span><strong id="vLeft">0.00</strong></div>
+    <div class="flow">
+      <div class="bar" aria-hidden="true"><i id="vBar"></i></div>
+      <div class="figs"><span>Stock value <b id="vAll"></b></span><span>Dispensed value <b id="vOut"></b></span></div>
+    </div>
+  </section>
+
   <main class="grid" id="grid">
     <table id="tbl"><thead></thead><tbody></tbody><tfoot></tfoot></table>
-    <div class="empty" id="noHits" hidden><h2>No matching records</h2><button class="btn ghost" id="resetFind">Clear filter</button></div>
+    <div class="empty" id="noHits" hidden><h2>No matching items</h2><button class="btn ghost" id="resetFind">Clear filter</button></div>
     <div class="empty" id="empty" hidden>
-      <h2>No records</h2>
-      <p>Add a name above or import a workbook.</p>
-      <button class="btn ghost">Load sample</button>
+      <h2>What do you have in stock?</h2>
+      <p>Type your first item above, or bring in a list you already keep.</p>
+      <div class="start"><button class="btn solid" id="goFile">Choose a file</button><button class="btn ghost" id="goPaste">Paste rows</button><button class="btn ghost" id="goSample">Load sample</button></div>
     </div>
   </main>
 
@@ -56,6 +71,12 @@
 
 <div class="pop" id="sug" role="listbox" hidden></div>
 <div class="pop cols" id="cols" hidden></div>
+<form class="pop move" id="move" aria-label="Dispense or receive" novalidate hidden>
+  <h3 id="mvName" dir="auto"></h3>
+  <div class="seg two" id="mvDir"><button type="button" data-dir="1">Dispense</button><button type="button" data-dir="-1">Receive</button></div>
+  <div class="mvline"><input id="mvQty" inputmode="decimal" placeholder="How many?" autocomplete="off" enterkeyhint="done" aria-label="Quantity"><button class="btn solid" id="mvGo">Dispense</button></div>
+  <p class="hint" id="mvNote" role="status"></p>
+</form>
 <div class="scrim" id="scrim"></div>
 
 <aside class="sheet" id="sheet" aria-label="Print and export">
@@ -97,14 +118,19 @@
 
 <dialog class="imp" id="imp" aria-labelledby="impH">
   <header>
-    <h2 id="impH">Import <em>workbook</em></h2>
+    <h2 id="impH">Import <em>items</em></h2>
     <button class="ic" id="impX" aria-label="Close"><svg viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></svg></button>
   </header>
   <div class="ibody">
-    <button class="drop" id="impDrop"><b>Choose a workbook</b><span id="impName"></span></button>
+    <button class="drop" id="impDrop"><b>Choose a file</b><span id="impName"></span></button>
     <input type="file" id="impFile" accept=".xlsx,.xlsm,.xls,.ods,.csv" hidden>
+    <textarea id="impPaste" rows="3" placeholder="…or paste rows copied from Excel or Google Sheets here" aria-label="Paste rows"></textarea>
     <div class="isec" id="impBody" hidden>
-      <div class="fld"><span>Sheet</span><div class="chips" id="impSheets"></div></div>
+      <div class="fld" id="impSheetsF"><span>Sheet</span><div class="chips" id="impSheets"></div></div>
+      <div class="fld"><span>Preview</span><div class="ipv" id="impPv"></div><p class="hint" id="impInfo" role="status"></p></div>
+      <div class="fld" id="impHeldF"><span>The stock number in this file is</span><div class="seg two" id="impHeld"><button data-held="0">Before dispensing</button><button data-held="1">What is left now</button></div></div>
+      <div class="fld" id="impModeF"><span>Items already here</span><div class="seg two" id="impMode"><button data-m="append">Keep and add</button><button data-m="replace">Replace all</button></div></div>
+      <details id="impMore"><summary>Columns and options</summary><div class="isec">
       <div class="fld">
         <span>Header row</span>
         <div class="line">
@@ -123,11 +149,10 @@
       </div>
       <div class="fld">
         <span>Rows</span>
-        <div class="seg two" id="impMode"><button data-m="append">Add to ledger</button><button data-m="replace">Replace ledger</button></div>
         <label class="ck"><input type="checkbox" id="impDup"> Skip rows already in the ledger</label>
-        <label class="ck"><input type="checkbox" id="impCarry"> A blank name means the same drug as the row above</label>
+        <label class="ck"><input type="checkbox" id="impCarry"> A blank name means the same item as the row above</label>
       </div>
-      <div class="fld"><span>Preview</span><div class="ipv" id="impPv"></div><p class="hint" id="impInfo"></p></div>
+      </div></details>
     </div>
   </div>
   <footer class="iacts">

@@ -11,21 +11,29 @@
     { k: 'idn', label: 'ID No.', opt: 1 },
     { k: 'idv', label: 'ID Vol.', opt: 1 },
     { k: 'name', label: 'Name', sug: 1 },
-    { k: 'cls', label: 'Class', sug: 1 },
-    { k: 'bud', label: 'Budget class', sug: 1 },
+    { k: 'cls', label: 'Class', sug: 1, opt: 1 },
+    { k: 'bud', label: 'Budget class', sug: 1, opt: 1 },
     { k: 'price', label: 'Price', num: 1 },
     { k: 'stock', label: 'Stock', num: 1 },
-    { k: 'exp', label: 'Expended', num: 1 }
+    { k: 'exp', label: 'Dispensed', num: 1 }
   ];
-  const REQ = COLS.filter(c => !c.opt).map(c => c.k);
-  const DEF = { title: '', on: { idn: false, idv: false }, labels: {}, rows: [], print: { per: 25, mode: 'page', sum: ['stock', 'exp'] } };
+  const CALC = [
+    { k: 'left', label: 'Left', num: 1, calc: 1 },
+    { k: 'val', label: 'Value', num: 1, calc: 1 }
+  ];
+  const ALL = [...COLS, ...CALC];
+  // held: false = stock is the quantity before dispensing, true = stock is already what is left
+  const DEF = { title: '', held: false, on: { idn: false, idv: false, cls: false, bud: false }, labels: {}, rows: [], print: { per: 25, mode: 'page', sum: ['stock', 'exp', 'val'] } };
+  // Ledgers saved before the class columns became optional always showed them.
+  const legacyOn = d => ({ ...DEF.on, ...(Array.isArray(d.rows) ? { cls: true, bud: true } : {}), ...d.on });
 
   function load() {
     let d = {};
     try { d = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { d = {}; }
     return {
       title: d.title || '',
-      on: { ...DEF.on, ...d.on },
+      held: !!d.held,
+      on: legacyOn(d),
       labels: { ...d.labels },
       rows: Array.isArray(d.rows) ? d.rows : [],
       print: { ...DEF.print, ...d.print, sum: Array.isArray(d.print?.sum) ? d.print.sum : [...DEF.print.sum] }
@@ -100,31 +108,49 @@
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const hue = s => { let h = 0; for (const ch of s) h = (h * 31 + ch.codePointAt(0)) % 360; return h; };
   const plural = (n, w) => `${w}${n === 1 ? '' : 's'}`;
-  const col = k => COLS.find(c => c.k === k);
+  const col = k => ALL.find(c => c.k === k);
   const label = c => txt(S.labels[c.k]) || c.label;
   const active = () => COLS.filter(c => !c.opt || S.on[c.k]);
-  const full = r => REQ.every(k => txt(r[k]));
+  const view = () => [...active(), ...CALC];
+  const need = k => k === 'name' || k === 'price' || k === 'stock' || ((k === 'cls' || k === 'bud') && S.on[k]);
+  const full = r => COLS.every(c => !need(c.k) || txt(r[c.k]));
+  const str = n => String(+n.toFixed(6));
+  const left = r => +(num(r.stock) - (S.held ? 0 : num(r.exp))).toFixed(6);
+  const get = (r, k) => (k === 'left' ? left(r) : k === 'val' ? num(r.price) * left(r) : r[k]);
+  const money = n => (r2(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const exact = n => n.toLocaleString('en-US', { maximumFractionDigits: 6 });
+  const fmtOf = k => (k === 'val' ? money : k === 'price' ? exact : fmt);
+  // Number fields accept sums: "860+20", or "+20" to add to what was there.
+  function tally(s, was) {
+    const t = txt(s).replace(/−/g, '-');
+    if (!/^\+|[^\s+-]\s*[+-]/.test(t) || !/^[\d٠-٩.,٫٬\s+-]+$/.test(t)) return txt(s);
+    return str((t.match(/[+-]?[^+-]+/g) || []).reduce((a, p) => a + (p[0] === '-' ? -1 : 1) * num(p.replace(/^[+-]/, '')), t[0] === '+' ? num(was) : 0));
+  }
   const sig = r => COLS.map(c => (c.num ? num(r[c.k]) : norm(r[c.k]))).join('\u0001');
   const blank = base => ({ id: uid(), idn: '', idv: '', name: '', cls: '', bud: '', price: '', stock: '', exp: '', ...base });
 
   const I = {
+    out: '<svg viewBox="0 0 16 16"><path d="M2.5 9.5v2.2a1.8 1.8 0 0 0 1.8 1.8h7.4a1.8 1.8 0 0 0 1.8-1.8V9.5M8 10V2.5M5 5.2l3-2.7 3 2.7"/></svg>',
     dup: '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="2"/><path d="M10.5 3.5v-.2a1.8 1.8 0 0 0-1.8-1.8H4.3a1.8 1.8 0 0 0-1.8 1.8v4.4a1.8 1.8 0 0 0 1.8 1.8h.2"/></svg>',
     del: '<svg viewBox="0 0 16 16"><path d="m4 4 8 8m0-8-8 8"/></svg>'
   };
 
   const thead = $('#tbl thead'), tbody = $('#tbl tbody'), tfoot = $('#tbl tfoot');
-  const qName = $('#qName'), qCopies = $('#qCopies'), find = $('#find'), sug = $('#sug');
+  const qName = $('#qName'), qCopies = $('#qCopies'), find = $('#find'), sug = $('#sug'), move = $('#move');
+  const qPrice = $('#qPrice'), qStock = $('#qStock'), qExp = $('#qExp'), qNums = [qPrice, qStock, qExp];
 
   function rowHTML(r, cols) {
-    const cells = cols.map(c => `<td class="${c.num ? 'n' : 't'} c-${c.k}"><input data-k="${c.k}" value="${esc(r[c.k])}" ${c.num ? 'inputmode="decimal"' : 'dir="auto"'} autocomplete="off" spellcheck="false" aria-label="${esc(label(c))}">${c.k === 'name' ? '<span class="grp"></span>' : ''}</td>`).join('');
-    return `<tr data-id="${r.id}"><td class="g"><span class="ix"></span></td>${cells}<td class="a"><button data-act="dup" tabindex="-1" aria-label="Duplicate row">${I.dup}</button><button data-act="del" tabindex="-1" aria-label="Remove row">${I.del}</button></td></tr>`;
+    const cells = cols.map(c => c.calc ? `<td class="n calc c-${c.k}" data-l="${esc(label(c))}"></td>` : `<td class="${c.num ? 'n' : 't'} c-${c.k}" data-l="${esc(label(c))}"><input data-k="${c.k}" value="${esc(r[c.k])}" ${c.num ? 'inputmode="decimal"' : 'dir="auto"'} autocomplete="off" spellcheck="false" aria-label="${esc(label(c))}">${c.k === 'name' ? '<span class="grp"></span>' : ''}</td>`).join('');
+    return `<tr data-id="${r.id}"><td class="g"><span class="ix"></span></td>${cells}<td class="a"><button data-act="out" aria-label="Dispense or receive" title="Dispense or receive">${I.out}</button><button data-act="dup" tabindex="-1" aria-label="Duplicate row" title="Same item, another price">${I.dup}</button><button data-act="del" tabindex="-1" aria-label="Remove row" title="Remove">${I.del}</button></td></tr>`;
   }
 
   function render() {
-    const cols = active();
+    const cols = view();
+    move.hidden = true;
+    $$('[data-for]').forEach(s => { s.textContent = label(col(s.dataset.for)); });
     thead.innerHTML = `<tr><th class="g"></th>${cols.map(c => `<th class="${c.num ? 'n' : 't'} c-${c.k}"><button class="hd${sort.k === c.k ? ' on' : ''}" data-sort="${c.k}" data-d="${sort.d}">${esc(label(c))}<i></i></button></th>`).join('')}<th class="a"></th></tr>`;
     tbody.innerHTML = S.rows.map(r => rowHTML(r, cols)).join('');
-    tfoot.innerHTML = `<tr><td class="g"></td>${cols.map(c => `<td class="${c.num ? 'n' : 't'}"${c.num ? ` data-sum="${c.k}"` : ''}>${c.k === 'name' ? 'Total' : ''}</td>`).join('')}<td class="a"></td></tr>`;
+    tfoot.innerHTML = `<tr><td class="g"></td>${cols.map(c => `<td class="${c.num ? 'n' : 't'}"${c.num && c.k !== 'price' ? ` data-sum="${c.k}" data-l="${esc(label(c))}"` : ''}>${c.k === 'name' ? 'Total' : ''}</td>`).join('')}<td class="a"></td></tr>`;
     marks();
   }
 
@@ -138,7 +164,7 @@
       if (n) names.set(n, (names.get(n) || 0) + 1);
       if (full(r)) { const s = sig(r); sigs.set(s, (sigs.get(s) || 0) + 1); }
     }
-    let twins = 0, shown = 0, incomplete = 0;
+    let twins = 0, shown = 0, incomplete = 0, over = 0, spent = 0;
     const trs = tbody.children;
     S.rows.forEach((r, i) => {
       const tr = trs[i];
@@ -153,7 +179,7 @@
       tr.style.setProperty('--h', n ? hue(n) : 90);
       for (const td of tr.children) {
         const k = td.firstElementChild?.dataset.k;
-        if (k) td.classList.toggle('miss', any && REQ.includes(k) && !txt(r[k]));
+        if (k) td.classList.toggle('miss', any && need(k) && !txt(r[k]));
       }
       const g = tr.querySelector('.grp');
       if (g) {
@@ -161,21 +187,36 @@
         seen.set(n, o);
         g.textContent = tw ? 'identical' : cnt > 1 ? `${o}/${cnt}` : '';
       }
+      const lf = left(r), v = get(r, 'val'), known = txt(r.stock) || txt(r.exp);
+      tr.querySelector('.c-left').textContent = known ? fmt(lf) : '–';
+      tr.querySelector('.c-val').textContent = known && txt(r.price) ? money(v) : '–';
+      tr.classList.toggle('over', lf < 0);
+      if (hit && lf < 0) over++;
       if (hit && tw) twins++;
       if (hit && !full(r)) incomplete++;
       if (hit) {
         shown++;
+        spent += num(r.price) * num(r.exp);
+        sums.left = (sums.left || 0) + lf;
+        sums.val = (sums.val || 0) + v;
         cols.forEach(c => { if (c.num) sums[c.k] = (sums[c.k] || 0) + num(r[c.k]); });
       }
     });
-    $$('[data-sum]', tfoot).forEach(td => { td.textContent = fmt(sums[td.dataset.sum] || 0); });
+    $$('[data-sum]', tfoot).forEach(td => { td.textContent = fmtOf(td.dataset.sum)(sums[td.dataset.sum] || 0); });
+    const worth = sums.val || 0, whole = worth + spent;
+    $('#sum').hidden = !S.rows.length;
+    $('#vLabel').textContent = q ? 'Value left, filtered' : 'Value left';
+    $('#vLeft').textContent = money(worth);
+    $('#vAll').textContent = money(whole);
+    $('#vOut').textContent = money(spent);
+    $('#vBar').style.clipPath = `inset(0 ${100 - (whole > 0 ? Math.max(0, Math.min(1, worth / whole)) * 100 : 0)}% 0 0 round 99px)`;
     const total = S.rows.length;
     tfoot.hidden = !shown;
     $('#noHits').hidden = !total || !!shown;
     $('#clearFind').hidden = !find.value;
     $('#empty').hidden = total > 0;
     $('#status').innerHTML = total
-      ? `<span><b>${q ? shown + ' / ' : ''}${total}</b> ${plural(total, 'record')}</span><span><b>${names.size}</b> ${plural(names.size, 'drug')}</span>${incomplete ? `<button class="missing" data-missing>${incomplete} incomplete</button>` : ''}${twins ? `<button class="warn" data-jump>${twins} identical rows</button>` : '<span class="ok">No identical rows</span>'}<span class="keys"><kbd>↵</kbd> next row <kbd>Ctrl</kbd><kbd>D</kbd> duplicate</span>`
+      ? `<span><b>${q ? shown + ' / ' : ''}${total}</b> ${plural(total, 'row')}</span><span><b>${names.size}</b> ${plural(names.size, 'item')}</span>${over ? `<button class="warn" data-over>${over} dispensed beyond stock</button>` : ''}${incomplete ? `<button class="missing" data-missing>${incomplete} incomplete</button>` : ''}${twins ? `<button class="warn" data-jump>${twins} identical rows</button>` : '<span class="ok">No identical rows</span>'}<span class="keys">Type <kbd>+20</kbd> in a number to add to it</span>`
       : '';
   }
 
@@ -280,7 +321,7 @@
 
   sug.addEventListener('mousedown', e => { e.preventDefault(); pick(e.target.closest('button')); });
   document.addEventListener('focusout', e => { if (e.target === sug._for) hideSug(); });
-  $('#grid').addEventListener('scroll', hideSug, { passive: true });
+  $('#grid').addEventListener('scroll', () => { hideSug(); move.hidden = true; }, { passive: true });
 
   tbody.addEventListener('input', e => {
     const el = e.target, k = el.dataset.k, r = k && rowOf(el);
@@ -291,9 +332,16 @@
     if (col(k).sug) suggest(el, k);
   });
 
+  tbody.addEventListener('focusin', e => { if (e.target.dataset.k) e.target._was = e.target.value; });
+
   tbody.addEventListener('change', e => {
     const el = e.target, k = el.dataset.k, r = k && rowOf(el);
-    if (r) settle(r, k);
+    if (!r) return;
+    if (col(k).num) {
+      const v = tally(el.value, el._was);
+      if (v !== el.value) { r[k] = el.value = v; save(); queue(); }
+      el._was = v;
+    } else settle(r, k);
   });
 
   tbody.addEventListener('keydown', e => {
@@ -321,15 +369,59 @@
     const b = e.target.closest('[data-act]');
     if (!b) return;
     const id = b.closest('tr').dataset.id;
-    if (b.dataset.act === 'dup') dupRow(id); else delRow(id);
+    if (b.dataset.act === 'out') openMove(id, b);
+    else if (b.dataset.act === 'dup') dupRow(id);
+    else delRow(id);
+  });
+
+  let mv = {};
+  function openMove(id, b) {
+    mv = { id, d: 1 };
+    $('#mvQty').value = '';
+    move.hidden = false;
+    moveRender();
+    const p = b.getBoundingClientRect(), h = move.offsetHeight;
+    const top = p.bottom + 6 + h > innerHeight ? p.top - 6 - h : p.bottom + 6;
+    move.style.left = Math.max(12, Math.min(p.right - move.offsetWidth, innerWidth - move.offsetWidth - 12)) + 'px';
+    move.style.top = Math.max(12, matchMedia('(pointer: coarse)').matches ? Math.min(top, innerHeight * .3) : top) + 'px';
+    $('#mvQty').focus({ preventScroll: true });
+  }
+  function moveRender() {
+    const r = S.rows.find(x => x.id === mv.id);
+    if (!r) return;
+    const q = num($('#mvQty').value), after = left(r) - mv.d * q;
+    $('#mvName').textContent = txt(r.name) || 'Unnamed item';
+    $$('#mvDir button').forEach(b => b.setAttribute('aria-pressed', +b.dataset.dir === mv.d));
+    $('#mvGo').textContent = mv.d > 0 ? 'Dispense' : 'Receive';
+    $('#mvNote').textContent = q > 0 ? `Leaves ${fmt(after)}, worth ${money(after * num(r.price))}${after < 0 ? '. That is more than you have.' : ''}` : `${fmt(left(r))} left now`;
+    $('#mvNote').classList.toggle('bad', q > 0 && after < 0);
+  }
+  $('#mvQty').addEventListener('input', moveRender);
+  $('#mvDir').addEventListener('click', e => {
+    const b = e.target.closest('button');
+    if (b) { mv.d = +b.dataset.dir; moveRender(); $('#mvQty').focus(); }
+  });
+  move.addEventListener('submit', e => {
+    e.preventDefault();
+    const r = S.rows.find(x => x.id === mv.id), q = num($('#mvQty').value);
+    if (!r || q <= 0) return $('#mvQty').focus();
+    if (mv.d > 0) {
+      r.exp = str(num(r.exp) + q);
+      if (S.held) r.stock = str(num(r.stock) - q);
+    } else r.stock = str(num(r.stock) + q);
+    move.hidden = true;
+    save(true);
+    patch();
+    flash([r.id]);
+    toast(`${mv.d > 0 ? 'Dispensed' : 'Received'} ${fmt(q)}. ${fmt(left(r))} left.`, 'Undo', () => travel(past, future));
   });
 
   thead.addEventListener('click', e => {
     const b = e.target.closest('[data-sort]');
     if (!b) return;
-    const k = b.dataset.sort, c = col(k);
+    const k = b.dataset.sort, c = col(k), n = r => (c.calc ? get(r, k) : num(r[k]));
     sort = { k, d: sort.k === k ? -sort.d : 1 };
-    S.rows.sort((x, y) => sort.d * (c.num ? num(x[k]) - num(y[k]) : norm(x[k]).localeCompare(norm(y[k]), undefined, { numeric: true })));
+    S.rows.sort((x, y) => sort.d * (c.num ? n(x) - n(y) : norm(x[k]).localeCompare(norm(y[k]), undefined, { numeric: true })));
     save();
     render();
   });
@@ -390,10 +482,12 @@
     const ex = n ? S.rows.filter(r => norm(r.name) === n) : [];
     const meta = ex.length ? [ex.find(r => txt(r.cls))?.cls, ex.find(r => txt(r.bud))?.bud].map(txt).filter(Boolean).join(' · ') : '';
     $('#qHint').innerHTML = !n
-      ? 'Type a name, set <b>×</b> to how many prices you hold, press <kbd>↵</kbd> — <kbd>↑</kbd> <kbd>↓</kbd> change ×'
+      ? 'Press <kbd>↵</kbd> to move along and add. You can also paste rows from a spreadsheet here.'
       : ex.length
-        ? `<i style="--h:${hue(n)}"></i>Known · ${ex.length} ${plural(ex.length, 'row')}${meta ? ' · ' + esc(meta) : ''} · adds <b>${c}</b>`
-        : `<i style="--h:${hue(n)}"></i>New · adds <b>${c}</b> ${plural(c, 'row')}`;
+        ? `<i style="--h:${hue(n)}"></i>Already here · ${fmt(ex.reduce((a, r) => a + left(r), 0))} left${meta ? ' · ' + esc(meta) : ''} · adds <b>${c}</b> more ${plural(c, 'price')}`
+        : `<i style="--h:${hue(n)}"></i>New item${c > 1 ? ` · <b>${c}</b> prices` : ''}`;
+    const [p, s, x] = qNums.map(el => tally(el.value, 0));
+    $('#qVal').textContent = money(num(p) * left({ stock: s, exp: x }));
   }
 
   function addBatch() {
@@ -403,33 +497,54 @@
     const ex = S.rows.filter(r => norm(r.name) === n);
     const take = f => txt(ex.find(r => txt(r[f]))?.[f]);
     const base = { name: ex[0] ? ex[0].name : name, cls: take('cls'), bud: take('bud') };
-    const fresh = Array.from({ length: c }, () => blank(base));
+    const [price, stock, exp] = qNums.map(el => tally(el.value, 0));
+    const fresh = Array.from({ length: c }, (_, i) => blank(i ? base : { ...base, price, stock, exp }));
     const at = ex.length ? S.rows.lastIndexOf(ex[ex.length - 1]) + 1 : S.rows.length;
     S.rows.splice(at, 0, ...fresh);
     sort.k = null;
     hideSug();
     qName.value = '';
+    qNums.forEach(el => { el.value = ''; });
     find.value = '';
     setStep(qCopies, 1);
-    save();
+    save(true);
     render();
-    focusCell(fresh[0].id);
+    trOf(fresh[0].id)?.scrollIntoView({ block: 'nearest' });
+    if (c > 1) focusCell(fresh.find(r => !r.price)?.id || fresh[0].id, 'price');
+    else qName.focus({ preventScroll: true });
     flash(fresh.map(r => r.id));
   }
 
   qName.addEventListener('input', () => { suggest(qName, 'name'); hint(); });
   qName.addEventListener('keydown', e => {
     if (!sug.hidden && sugKey(e)) return;
-    if (e.key === 'Enter') { e.preventDefault(); addBatch(); }
-    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); bump(qCopies, e.key === 'ArrowUp' ? 1 : -1); }
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (!txt(qName.value)) return;
+      if (stepVal(qCopies) > 1 || e.ctrlKey || e.metaKey) addBatch();
+      else { hideSug(); qPrice.focus(); }
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') { e.preventDefault(); bump(qCopies, e.key === 'ArrowUp' ? 1 : -1); }
+  });
+  qNums.forEach((el, i) => {
+    el.addEventListener('input', hint);
+    el.addEventListener('focus', () => el.select());
+    el.addEventListener('change', () => { el.value = tally(el.value, 0); hint(); });
+    el.addEventListener('keydown', e => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      if (i === 2 || e.ctrlKey || e.metaKey) addBatch(); else qNums[i + 1].focus();
+    });
   });
   qCopies.addEventListener('step', hint);
   $('input', qCopies).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); setStep(qCopies, stepVal(qCopies)); addBatch(); } });
   $('#qAdd').addEventListener('click', addBatch);
 
   $('#empty').addEventListener('click', e => {
-    if (!e.target.closest('button') || S.rows.length) return;
+    if (e.target.closest('#goFile')) { openImp(); $('#impFile').click(); return; }
+    if (e.target.closest('#goPaste')) { openImp(); $('#impPaste').focus(); return; }
+    if (!e.target.closest('#goSample') || S.rows.length) return;
     find.value = '';
+    S.on.cls = true;
     const mk = (name, cls, bud, price, stock, exp) => blank({ name, cls, bud, price, stock, exp });
     S.rows = [
       mk('Amoxicillin 500 mg caps', 'Antibiotic', 'Essential', '0.12', '2400', '860'),
@@ -446,20 +561,21 @@
 
   $('#status').addEventListener('click', e => {
     if (e.target.closest('[data-missing]')) {
-      const cells = $$('tr:not([hidden]) td input', tbody).filter(el => REQ.includes(el.dataset.k) && !txt(el.value));
+      const cells = $$('tr:not([hidden]) td input', tbody).filter(el => need(el.dataset.k) && !txt(el.value));
       const next = cells[(cells.indexOf(lastMissing) + 1) % cells.length];
       if (next) { lastMissing = next; next.focus(); next.scrollIntoView({block:'center',inline:'nearest'}); }
       return;
     }
-    if (!e.target.closest('[data-jump]')) return;
-    const tw = $$('tr.twin', tbody).filter(t => !t.hidden);
+    const beyond = e.target.closest('[data-over]');
+    if (!beyond && !e.target.closest('[data-jump]')) return;
+    const tw = $$(beyond ? 'tr.over' : 'tr.twin', tbody).filter(t => !t.hidden);
     if (!tw.length) return;
     jump = (jump + 1) % tw.length;
     tw[jump].scrollIntoView({ block: 'center' });
-    tw[jump].querySelector('input[data-k="name"]').focus();
+    tw[jump].querySelector(`input[data-k="${beyond ? 'exp' : 'name'}"]`).focus();
   });
 
-  const docTitle = () => { document.title = (txt(S.title) || 'Materia') + ' — drug ledger'; };
+  const docTitle = () => { document.title = (txt(S.title) || 'Materia') + ' — stock ledger'; };
   let lastMissing;
   find.addEventListener('input', () => { jump = -1; lastMissing = null; queue(); });
   $('#resetFind').onclick = $('#clearFind').onclick = () => { find.value = ''; marks(); find.focus(); };
@@ -470,7 +586,7 @@
   $('#undo').onclick = () => travel(past, future);
   $('#redo').onclick = () => travel(future, past);
   document.addEventListener('keydown', e => {
-    if ($('dialog[open],.sheet.open') || !colsPop.hidden || e.isComposing) return;
+    if ($('dialog[open],.sheet.open') || !colsPop.hidden || !move.hidden || e.isComposing) return;
     const mod = e.ctrlKey || e.metaKey, key = e.key.toLowerCase();
     if ((mod && key === 'f') || (key === '/' && !e.target.matches('input'))) {
       e.preventDefault(); find.focus(); find.select();
@@ -487,7 +603,7 @@
 
   const colsPop = $('#cols');
   function colsRender() {
-    colsPop.innerHTML = '<h3>Columns</h3>' + COLS.map(c => `<div class="crow"><input data-lab="${c.k}" value="${esc(label(c))}" placeholder="${esc(c.label)}" dir="auto" autocomplete="off" spellcheck="false" aria-label="Rename ${esc(c.label)}">${c.opt ? `<button class="sw" role="switch" aria-checked="${!!S.on[c.k]}" data-on="${c.k}" aria-label="Show ${esc(c.label)}"></button>` : '<span class="lock">always</span>'}</div>`).join('');
+    colsPop.innerHTML = '<h3>Columns</h3>' + ALL.map(c => `<div class="crow"><input data-lab="${c.k}" value="${esc(label(c))}" placeholder="${esc(c.label)}" dir="auto" autocomplete="off" spellcheck="false" aria-label="Rename ${esc(c.label)}">${c.opt ? `<button class="sw" role="switch" aria-checked="${!!S.on[c.k]}" data-on="${c.k}" aria-label="Show ${esc(c.label)}"></button>` : '<span class="lock">always</span>'}</div>`).join('') + `<div class="fld"><span>The stock number is</span><div class="seg two"><button data-held="0" aria-pressed="${!S.held}">Before dispensing</button><button data-held="1" aria-pressed="${S.held}">What is left</button></div></div>`;
   }
   $('#colsBtn').addEventListener('click', e => {
     if (!colsPop.hidden) { colsPop.hidden = true; return; }
@@ -498,6 +614,14 @@
     colsPop.hidden = false;
   });
   colsPop.addEventListener('click', e => {
+    const h = e.target.closest('[data-held]');
+    if (h) {
+      const held = h.dataset.held === '1';
+      if (held === S.held) return;
+      S.held = held;
+      save(true); colsRender(); render(); hint();
+      return;
+    }
     const b = e.target.closest('[data-on]');
     if (!b) return;
     const k = b.dataset.on;
@@ -513,7 +637,7 @@
     save();
     render();
   });
-  document.addEventListener('pointerdown', e => { if (!e.target.closest('#cols,#colsBtn')) colsPop.hidden = true; });
+  document.addEventListener('pointerdown', e => { if (!e.target.closest('#cols,#colsBtn')) colsPop.hidden = true; if (!e.target.closest('#move')) move.hidden = true; });
 
   function shownRows() {
     const cols = active(), q = norm(find.value);
@@ -521,7 +645,7 @@
   }
 
   function layout() {
-    const cols = active(), p = S.print, run = p.mode === 'run', pe = p.mode === 'page';
+    const cols = view(), p = S.print, run = p.mode === 'run', pe = p.mode === 'page';
     const per = Math.max(1, p.per | 0);
     const sumK = p.mode === 'none' ? [] : cols.filter(c => c.num && p.sum.includes(c.k)).map(c => c.k);
     const rows = shownRows();
@@ -539,19 +663,19 @@
       const body = rows.slice(i, i + per).map((r, j) => {
         const line = [{ v: i + j + 1, n: 1 }];
         cols.forEach(c => {
-          const raw = txt(r[c.k]);
-          line.push(c.num ? { v: raw === '' ? '' : r2(num(raw)), n: 1 } : { v: raw });
+          const raw = txt(get(r, c.k));
+          line.push(c.num ? { v: raw === '' ? '' : c.k === 'price' ? num(raw) : r2(num(raw)), n: 1, f: fmtOf(c.k) } : { v: raw });
           if (c.k in acc) {
             acc[c.k] += num(raw);
             sub[c.k] += num(raw);
-            if (run) line.push({ v: r2(acc[c.k]), n: 1, s: 1 });
+            if (run) line.push({ v: r2(acc[c.k]), n: 1, s: 1, f: fmtOf(c.k) });
           }
         });
         return line;
       });
       const foot = [];
       if (pe && sumK.length) {
-        const mk = (t, src) => [{ v: '' }, ...cols.map(c => (c.k === 'name' ? { v: t } : c.k in src ? { v: r2(src[c.k]), n: 1 } : { v: '', n: c.num }))];
+        const mk = (t, src) => [{ v: '' }, ...cols.map(c => (c.k === 'name' ? { v: t } : c.k in src ? { v: r2(src[c.k]), n: 1, f: fmtOf(c.k) } : { v: '', n: c.num }))];
         foot.push(mk('Page total', sub), mk('Cumulative', acc));
       }
       pages.push({ body, foot });
@@ -559,18 +683,18 @@
     return { head, pages, count: rows.length };
   }
 
-  const cellH = (c, tag) => `<${tag} class="${c.n ? 'n' : ''}${c.s ? ' s' : ''}">${typeof c.v === 'number' ? fmt(c.v) : esc(c.v)}</${tag}>`;
+  const cellH = (c, tag) => `<${tag} class="${c.n ? 'n' : ''}${c.s ? ' s' : ''}">${typeof c.v === 'number' ? (c.f || fmt)(c.v) : esc(c.v)}</${tag}>`;
 
   function pageHTML(L, i) {
     const pg = L.pages[i];
     if (!pg) return '';
     const line = r => `<tr>${r.map(c => cellH(c, 'td')).join('')}</tr>`;
     const date = new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-    return `<section class="pg"><header><h1 dir="auto">${esc(txt(S.title) || 'Drug ledger')}</h1><p>${date}<b>${i + 1} / ${L.pages.length}</b></p></header><table><thead><tr>${L.head.map(c => cellH(c, 'th')).join('')}</tr></thead><tbody>${pg.body.map(line).join('')}</tbody>${pg.foot.length ? `<tfoot>${pg.foot.map(line).join('')}</tfoot>` : ''}</table></section>`;
+    return `<section class="pg"><header><h1 dir="auto">${esc(txt(S.title) || 'Stock ledger')}</h1><p>${date}<b>${i + 1} / ${L.pages.length}</b></p></header><table><thead><tr>${L.head.map(c => cellH(c, 'th')).join('')}</tr></thead><tbody>${pg.body.map(line).join('')}</tbody>${pg.foot.length ? `<tfoot>${pg.foot.map(line).join('')}</tfoot>` : ''}</table></section>`;
   }
 
   function outRefresh() {
-    const p = S.print, nums = active().filter(c => c.num);
+    const p = S.print, nums = view().filter(c => c.num);
     $('#pPer input').value = p.per;
     $('#pPre').innerHTML = [15, 20, 25, 30, 40].map(n => `<button class="chip" aria-pressed="${p.per === n}" data-per="${n}">${n}</button>`).join('');
     $$('#pMode button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === p.mode));
@@ -610,7 +734,7 @@
   $('#outBtn').addEventListener('click', () => openOut(true));
   $('#sheetX').addEventListener('click', () => openOut(false));
   $('#scrim').addEventListener('click', () => openOut(false));
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') { openOut(false); colsPop.hidden = true; } });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') { openOut(false); colsPop.hidden = move.hidden = true; } });
 
   function fillPrint() {
     const L = layout();
@@ -625,16 +749,18 @@
 
   function summary(rows) {
     const L = k => label(col(k)), qty = ['stock', 'exp'];
-    const heads = [...qty.map(L), ...qty.map(k => `${L('price')} × ${L(k)}`)];
-    const money = v => ({ t: 'n', v: r2(v), z: '#,##0.00' });
-    const bag = r => ({ r, rows: 0, names: new Set(), q: [0, 0], v: [0, 0] });
+    const heads = [...qty.map(L), L('left'), ...qty.map(k => `${L('price')} × ${L(k)}`), `${L('val')} (${L('price')} × ${L('left')})`];
+    const cash = v => ({ t: 'n', v: r2(v), z: '#,##0.00' });
+    const bag = r => ({ r, rows: 0, names: new Set(), q: [0, 0, 0], v: [0, 0, 0] });
     const add = (g, r) => {
       const n = norm(r.name), p = num(r.price);
       g.rows++;
       if (n) g.names.add(n);
       qty.forEach((k, i) => { g.q[i] += num(r[k]); g.v[i] += p * num(r[k]); });
+      g.q[2] += left(r);
+      g.v[2] += p * left(r);
     };
-    const tail = g => [g.rows, ...g.q.map(r2), ...g.v.map(money)];
+    const tail = g => [g.rows, ...g.q.map(r2), ...g.v.map(cash)];
     const group = k => {
       const m = new Map();
       for (const r of rows) {
@@ -652,12 +778,12 @@
     const twins = [...sigs.values()].reduce((a, n) => a + (n > 1 ? n : 0), 0);
     const sums = tail(all), q = txt(find.value);
     const aoa = [
-      [txt(S.title) || 'Drug ledger'],
+      [txt(S.title) || 'Stock ledger'],
       ['Exported', new Date().toLocaleString()],
       ...(q ? [['Filter', q]] : []),
       [],
-      ['Records', all.rows],
-      ['Drugs', all.names.size],
+      ['Rows', all.rows],
+      ['Items', all.names.size],
       ['Identical rows', twins],
       ...heads.map((h, i) => [h, sums[i + 1]]),
       []
@@ -667,7 +793,7 @@
       group(k).forEach(g => aoa.push([...lead(g), ...tail(g)]));
       aoa.push([...total, ...sums], []);
     };
-    for (const k of ['cls', 'bud']) section(k, [L(k), '', 'Drugs'], g => [txt(g.r[k]) || '—', '', g.names.size], ['Total', '', all.names.size]);
+    for (const k of ['cls', 'bud']) section(k, [L(k), '', 'Items'], g => [txt(g.r[k]) || '—', '', g.names.size], ['Total', '', all.names.size]);
     section('name', [L('name'), L('cls'), L('bud')], g => [txt(g.r.name) || '—', txt(g.r.cls), txt(g.r.bud)], ['Total', '', '']);
     return aoa;
   }
@@ -687,7 +813,7 @@
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, sheetOf(aoa), 'Ledger');
     XLSX.utils.book_append_sheet(wb, sheetOf(summary(shownRows())), 'Summary');
-    XLSX.writeFile(wb, (txt(S.title) || 'drug-ledger').replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx');
+    XLSX.writeFile(wb, (txt(S.title) || 'stock-ledger').replace(/[\\/:*?"<>|]+/g, ' ') + '.xlsx');
   });
 
   const TKEY = 'materia.theme', mq = matchMedia('(prefers-color-scheme: dark)'), still = matchMedia('(prefers-reduced-motion: reduce)'), themeBtn = $('#themeBtn');
@@ -725,14 +851,14 @@
     cls: ['class', 'category', 'drug class', 'therapeutic class', 'group', 'type', 'الفئة', 'التصنيف', 'الصنف الدوائي', 'المجموعة', 'النوع'],
     bud: ['budget class', 'budget', 'budget category', 'budget line', 'budget type', 'fund', 'account', 'الميزانية', 'بند الميزانية', 'تصنيف الميزانية', 'الموازنة', 'البند'],
     price: ['price', 'unit price', 'cost', 'unit cost', 'rate', 'السعر', 'سعر', 'سعر الوحدة', 'التكلفة', 'الكلفة'],
-    stock: ['stock', 'qty', 'quantity', 'balance', 'on hand', 'in stock', 'available', 'inventory', 'الرصيد', 'المخزون', 'الكمية', 'المتوفر'],
+    stock: ['stock', 'qty', 'quantity', 'balance', 'on hand', 'in stock', 'available', 'inventory', 'remaining', 'left', 'opening stock', 'المتبقي', 'الرصيد', 'المخزون', 'الكمية', 'المتوفر'],
     exp: ['expended', 'expenditure', 'consumed', 'consumption', 'used', 'issued', 'dispensed', 'spent', 'المصروف', 'الصرف', 'المنصرف', 'المستهلك', 'الاستهلاك']
   };
   const hn = s => norm(s).replace(/[\u064B-\u0652\u0640]/g, '').replace(/[أإآ]/g, 'ا').replace(/ى/g, 'ي').replace(/ة/g, 'ه').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const isNum = v => typeof v === 'number' || /^-?[\d٠-٩][\d٠-٩.,٫٬\s]*$/.test(txt(v).replace(/^[^\d٠-٩-]{1,4}|[^\d٠-٩]{1,4}$/g, ''));
   const TOT = /^((grand|sub|page) ?)?totals?$|^cumulative$|^(ال)?(مجموع|اجمالي)/;
   const fields = () => COLS.map(c => ({ k: c.k, top: [...new Set([hn(c.label), hn(S.labels[c.k])])].filter(Boolean), alt: SYN[c.k].map(hn) }));
-  const imp = $('#imp'), X = { sheets: [], si: 0, best: 0, mode: 'append', dedupe: true, carry: false, out: [], file: '', F: [] };
+  const imp = $('#imp'), X = { sheets: [], si: 0, best: 0, mode: 'append', dedupe: true, carry: false, held: false, out: [], file: '', F: [] };
   const cur = () => X.sheets[X.si];
   const noXLSX = () => !window.XLSX && (toast('The spreadsheet engine could not load.'), true);
 
@@ -797,6 +923,12 @@
       const bestOf = fn => { let b = -1, bv = 0; st.forEach((s, c) => { const v = s.n && !used.has(c) ? fn(s) : 0; if (v > bv) { bv = v; b = c; } }); return b; };
       if (!('name' in map)) { const c = bestOf(s => (s.num / s.n < .3 && s.len / s.n > 2 ? Math.min(40, s.len / s.n) * s.set.size / s.n : 0)); if (c >= 0) take('name', c, 30); }
       if (!('price' in map)) { const c = bestOf(s => (s.num / s.n > .8 && s.dec / s.num > .3 ? s.dec / s.num : 0)); if (c >= 0) take('price', c, 30); }
+      // No header row: read the remaining number columns left to right.
+      if (!head.length) for (const k of ['price', 'stock', 'exp']) {
+        if (k in map) continue;
+        const c = st.findIndex((s, i) => s.n && !used.has(i) && s.num / s.n > .8 && !(i === 0 && s.n > 2 && s.seq >= (s.n - 1) * .9));
+        if (c >= 0) take(k, c, 30);
+      }
     }
     return { map, conf, total: Object.values(conf).reduce((a, b) => a + b, 0) };
   }
@@ -849,6 +981,7 @@
       for (const c of ks) if ((r[c.k] = cell(src[m[c.k]], c.num))) any = true;
       if (!any || (hname && hn(r.name) === hname)) continue;
       if (TOT.test(hn(r.name || src.find(v => txt(v) && !isNum(v))))) { skip.total++; continue; }
+      if (m.stock != null && m.exp != null && X.held !== S.held && r.stock && num(r.exp)) r.stock = str(num(r.stock) + (X.held ? 1 : -1) * num(r.exp));
       if (r.name) last = r.name;
       else if (X.carry && last) r.name = last;
       else { skip.noname++; continue; }
@@ -863,13 +996,21 @@
     const h = sh.hdr ? txt(sh.aoa[sh.hdr - 1][c]) : '';
     return XLSX.utils.encode_col(c + sh.c0) + (h ? ' · ' + h : '');
   };
-  const pickSheet = i => { X.si = i; const s = cur(); X.carry = !!s && s.gaps > s.n * .1; };
+  const pickSheet = i => { X.si = i; const s = cur(); X.carry = !!s && s.gaps > s.n * .1; guessHeld(); $('#impMore').open = !!s && (s.map.name == null || Object.values(s.conf).some(v => v < 50)); };
+  const guessHeld = () => {
+    const s = cur(), h = s && s.hdr && s.map.stock != null ? hn(s.aoa[s.hdr - 1][s.map.stock]) : '';
+    X.held = /balance|remain|on hand|\bleft\b|available|رصيد|متبقي|متوفر/.test(h) || S.held;
+  };
 
   function impRender() {
     const sh = cur(), go = $('#impGo');
     $('#impBody').hidden = !sh;
-    $('#impName').textContent = sh ? `${X.file} · ${X.sheets.length} ${plural(X.sheets.length, 'sheet')} — choose another file` : 'or drop it anywhere on the page — .xlsx, .xls, .ods, .csv';
+    $('#impName').textContent = sh ? `${X.file} · ${X.sheets.length} ${plural(X.sheets.length, 'sheet')} — choose another file` : 'Excel, CSV or ODS. You can also drop it anywhere on the page.';
     if (!sh) { go.disabled = true; go.textContent = 'Import'; return; }
+    $('#impSheetsF').hidden = X.sheets.length < 2;
+    $('#impModeF').hidden = !S.rows.length;
+    $('#impHeldF').hidden = sh.map.stock == null || sh.map.exp == null;
+    $$('#impHeld button').forEach(b => b.setAttribute('aria-pressed', (b.dataset.held === '1') === X.held));
     $('#impSheets').innerHTML = X.sheets.map((s, i) => `<button class="chip" aria-pressed="${i === X.si}" data-si="${i}"${s.n ? '' : ' disabled'}><span dir="auto">${esc(s.name)}</span><small>${s.n ? s.n + ' ' + plural(s.n, 'row') : 'empty'}${i === X.best && X.sheets.length > 1 ? ' · best match' : ''}</small></button>`).join('');
     $('#impHdr input').value = sh.hdr;
     $('#impHdrHint').textContent = sh.hdr ? `Row ${sh.hdr} holds the column names; data starts on row ${sh.hdr + 1}.` : 'No header row — every row is treated as data.';
@@ -885,14 +1026,14 @@
     $('#impCarry').checked = X.carry;
     const { out, skip } = build(sh);
     X.out = out;
-    const ks = COLS.filter(c => sh.map[c.k] != null);
+    const ks = [...COLS.filter(c => sh.map[c.k] != null), ...CALC];
     $('#impPv').innerHTML = out.length
-      ? `<table><thead><tr>${ks.map(c => `<th class="${c.num ? 'n' : ''}">${esc(label(c))}</th>`).join('')}</tr></thead><tbody>${out.slice(0, 6).map(r => `<tr>${ks.map(c => `<td class="${c.num ? 'n' : ''}">${esc(r[c.k])}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+      ? `<table><thead><tr>${ks.map(c => `<th class="${c.num ? 'n' : ''}">${esc(label(c))}</th>`).join('')}</tr></thead><tbody>${out.slice(0, 6).map(r => `<tr>${ks.map(c => `<td class="${c.num ? 'n' : ''}">${esc(c.calc ? fmtOf(c.k)(get(r, c.k)) : r[c.k])}</td>`).join('')}</tr>`).join('')}</tbody></table>`
       : '<p class="hint">No rows to import with these settings.</p>';
     const notes = [[skip.dup, 'already in the ledger'], [skip.noname, 'without a name'], [skip.total, plural(skip.total, 'total line')]].filter(x => x[0]).map(x => `${x[0]} ${x[1]}`);
     $('#impInfo').innerHTML = sh.map.name == null
       ? 'Choose which column holds the <b>name</b> to continue.'
-      : `<b>${out.length}</b> ${plural(out.length, 'row')} ready${notes.length ? ' · skipped: ' + notes.join(', ') : ''}${X.mode === 'replace' && S.rows.length ? ` · replaces the current <b>${S.rows.length}</b>` : ''}`;
+      : `<b>${out.length}</b> ${plural(out.length, 'row')} ready, worth <b>${money(out.reduce((a, r) => a + get(r, 'val'), 0))}</b>${notes.length ? ' · skipped: ' + notes.join(', ') : ''}${X.mode === 'replace' && S.rows.length ? ` · replaces the current <b>${S.rows.length}</b>` : ''}`;
     go.disabled = !out.length;
     go.textContent = out.length ? `Import ${out.length} ${plural(out.length, 'row')}` : 'Import';
   }
@@ -908,8 +1049,24 @@
       $('#impName').textContent = `${f.name} could not be read as a spreadsheet — try another file`;
       return;
     }
+    $('#impPaste').value = '';
+    takeBook(wb, f.name);
+  }
+
+  function readText(t) {
+    if (noXLSX()) return;
+    t = t.replace(/^[\r\n]+|\s+$/g, '');
+    if (!t) { X.sheets = []; impRender(); return; }
+    try { takeBook(XLSX.read(t, { type: 'string', raw: true, ...(t.includes('\t') ? { FS: '\t' } : {}) }), 'Pasted rows'); } catch {
+      X.sheets = [];
+      impRender();
+      $('#impName').textContent = 'Those rows could not be read. Try copying them again.';
+    }
+  }
+
+  function takeBook(wb, file) {
     X.F = fields();
-    X.file = f.name;
+    X.file = file;
     X.sheets = wb.SheetNames.map((name, i) => {
       const ws = wb.Sheets[name] || {};
       const aoa = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '', blankrows: true, range: 0 });
@@ -923,7 +1080,18 @@
     impRender();
   }
 
-  const openImp = () => { if (!imp.open) { impRender(); imp.showModal(); } };
+  function openImp() { if (!imp.open) { $('#impPaste').value = ''; X.sheets = []; X.out = []; X.mode = 'append'; impRender(); imp.showModal(); } }
+  $('#impPaste').addEventListener('input', e => readText(e.target.value));
+  document.addEventListener('paste', e => {
+    if ($('dialog[open]') || (e.target !== qName && e.target.closest?.('input,textarea'))) return;
+    const t = (e.clipboardData?.getData('text/plain') || '').replace(/^[\r\n]+|[\r\n]+$/g, '');
+    if (!/[\t\n]/.test(t)) return;
+    e.preventDefault();
+    hideSug();
+    openImp();
+    $('#impPaste').value = t;
+    readText(t);
+  });
   $('#impBtn').addEventListener('click', openImp);
   $('#impX').addEventListener('click', () => imp.close());
   $('#impCancel').addEventListener('click', () => imp.close());
@@ -943,6 +1111,7 @@
     if (!b) { if (e.target === imp) imp.close(); return; }
     if (b.dataset.si) pickSheet(+b.dataset.si);
     else if (b.dataset.m) X.mode = b.dataset.m;
+    else if (b.dataset.held) X.held = b.dataset.held === '1';
     else return;
     impRender();
   });
@@ -972,12 +1141,13 @@
       const c = el.value === '' ? null : +el.value;
       for (const o of Object.keys(sh.map)) if (o === k || sh.map[o] === c) { delete sh.map[o]; delete sh.conf[o]; }
       if (c != null) { sh.map[k] = c; sh.conf[k] = 'u'; }
+      if (k === 'stock') guessHeld();
     } else if (el.id === 'impDup') X.dedupe = el.checked;
     else if (el.id === 'impCarry') X.carry = el.checked;
     else return;
     impRender();
   });
-  $('#impHdr').addEventListener('step', e => { const sh = cur(); if (sh) { analyze(sh, e.detail); impRender(); } });
+  $('#impHdr').addEventListener('step', e => { const sh = cur(); if (sh) { analyze(sh, e.detail); guessHeld(); impRender(); } });
 
   $('#impGo').addEventListener('click', () => {
     const out = X.out, sh = cur();
@@ -991,7 +1161,7 @@
       for (const f of ['cls', 'bud']) if (!by.get(n)[f] && txt(r[f])) by.get(n)[f] = r[f];
     }
     for (const r of out) for (const f of ['cls', 'bud']) if (!txt(r[f])) r[f] = by.get(norm(r.name))[f] || '';
-    for (const k of ['idn', 'idv']) if (out.some(r => txt(r[k]))) S.on[k] = true;
+    for (const k of ['idn', 'idv', 'cls', 'bud']) if (out.some(r => txt(r[k]))) S.on[k] = true;
     sort.k = null;
     find.value = '';
     save();
@@ -1013,9 +1183,9 @@
     const how = XLSX.utils.aoa_to_sheet([
       'Materia import template',
       '',
-      '1. Fill the "Ledger" sheet: one row per price. Repeat the name for every price you hold of the same drug.',
+      '1. Fill the "Ledger" sheet: one row per price. Repeat the name for every price you hold of the same item.',
       '2. Replace the two example rows with your own records.',
-      `3. ${label(COLS[0])} and ${label(COLS[1])} are optional — leave them empty or delete those columns.`,
+      `3. ${COLS.filter(c => c.opt).map(label).join(', ')} are optional — leave them empty or delete those columns.`,
       '4. Column order and extra columns do not matter. Headers are matched by name (English or Arabic).',
       '5. In Materia press Import, choose this file, review the sheet, the column matches and the preview, then import.'
     ].map(t => [t]));
@@ -1034,7 +1204,7 @@
       const ids = [ROOT, ...Object.keys(localStorage).filter(k => /^materia\.v1\.[a-z0-9]+$/.test(k)).sort()];
       $('#bookList').innerHTML = ids.map(id => {
         const d = id === KEY ? S : JSON.parse(localStorage.getItem(id)) || DEF;
-        return `<button data-book="${id}" aria-pressed="${id === KEY}"><span dir="auto">${esc(txt(d.title) || 'Untitled ledger')}</span><small>${d.rows.length} ${plural(d.rows.length,'record')}</small></button>`;
+        return `<button data-book="${id}" aria-pressed="${id === KEY}"><span dir="auto">${esc(txt(d.title) || 'Untitled ledger')}</span><small>${d.rows.length} ${plural(d.rows.length,'row')}</small></button>`;
       }).join('');
     } catch { note.textContent = 'Could not read browser storage.'; }
   };
@@ -1058,6 +1228,7 @@
     sort.k = null;
     jump = -1;
     find.value = qName.value = '';
+    qNums.forEach(el => { el.value = ''; });
     setStep(qCopies, 1);
     $('#title').value = S.title;
     docTitle(); render(); hint();
@@ -1094,11 +1265,12 @@
         if (!r || typeof r.name !== 'string') throw Error();
         return blank(Object.fromEntries(COLS.map(({k}) => [k, String(r[k] ?? '')])));
       });
-      const labels = Object.fromEntries(COLS.map(({k}) => [k, String(d.labels?.[k] ?? '')]));
+      const labels = Object.fromEntries(ALL.map(({k}) => [k, String(d.labels?.[k] ?? '')]));
+      const shown = legacyOn(d);
       const p = d.print;
       if (!['page','run','none'].includes(p.mode) || !Number.isInteger(p.per) || p.per < 5 || p.per > 200) throw Error();
       const print = {per:p.per, mode:p.mode, sum:p.sum.filter(k => col(k)?.num)};
-      if (books.open) switchBook(ROOT + '.' + uid(), {title:(txt(d.title) || 'Untitled ledger') + ' (restored)', rows, labels, print, on:{idn:!!d.on.idn,idv:!!d.on.idv}});
+      if (books.open) switchBook(ROOT + '.' + uid(), {title:(txt(d.title) || 'Untitled ledger') + ' (restored)', rows, labels, print, held:!!d.held, on:Object.fromEntries(Object.keys(DEF.on).map(k => [k, !!shown[k]]))});
     } catch { note.textContent = 'Choose a valid Materia JSON backup.'; }
   };
   addEventListener('pagehide', flush);
